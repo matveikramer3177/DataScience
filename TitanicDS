@@ -238,7 +238,7 @@ feature_importances = pd.DataFrame({
 
 plt.figure(figsize=(10, 6))
 sns.barplot(data=feature_importances, x='Важность', y='Признак', palette='viridis')
-plt.title('Важность признаков (Случайный лес)')
+plt.title('Важность признаков')
 plt.xlabel('Важность признака')
 plt.tight_layout()
 plt.show()
@@ -310,9 +310,9 @@ comparison_data = []
 for name, scores in models.items():
     comparison_data.append({
         'Модель': name,
+        'Минимальная точность': f"{scores.min():.4f}",
         'Средняя точность': f"{scores.mean():.4f}",
         'Стандартное отклонение': f"{scores.std():.4f}",
-        'Минимальная точность': f"{scores.min():.4f}",
         'Максимальная точность': f"{scores.max():.4f}"
     })
 

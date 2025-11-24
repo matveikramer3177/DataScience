@@ -1,0 +1,337 @@
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+import seaborn as sns
+from scipy import stats
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.preprocessing import LabelEncoder, StandardScaler
+from sklearn.model_selection import cross_val_score, StratifiedKFold
+from sklearn.linear_model import LogisticRegression
+from xgboost import XGBClassifier
+from sklearn.neural_network import MLPClassifier
+import warnings
+
+warnings.filterwarnings('ignore')
+
+# загружаем данные из инпута
+df = pd.read_csv('/kaggle/input/titanik/Titanic.csv')
+print("Первичный анализ данных")
+print("Размер данных:", df.shape)
+print("\nПропущенные значения:")
+missing_data = df.isnull().sum()
+print(missing_data[missing_data > 0])
+
+# Обработка пропущенных значений 
+print("\nОбработка пропущенных значений")
+
+# Создаем копию данных для обработки
+df_clean = df.copy()
+
+print("Статус пропусков до обработки:")
+print(f"- Возраст: {df_clean['Age'].isnull().sum()} пропусков")
+print(f"- Каюта: {df_clean['Cabin'].isnull().sum()} пропусков") 
+print(f"- Порт посадки: {df_clean['Embarked'].isnull().sum()} пропусков")
+
+# 1. Обработка Возраста
+print("\n1. Заполнение пропусков в Возрасте...")
+df_clean['Age'] = df_clean.groupby(['Sex', 'Pclass'])['Age'].transform(
+    lambda x: x.fillna(x.median()))
+print(f"После обработки: {df_clean['Age'].isnull().sum()} пропусков")
+
+# 2. Обработка Каюты
+print("\n2. Обработка Каюты...")
+df_clean['Has_Cabin'] = df_clean['Cabin'].notna().astype(int)
+print(f"Создан новый признак 'Has_Cabin': {df_clean['Has_Cabin'].value_counts()[1]} пассажиров с каютой")
+
+# 3. Обработка Порта посадки
+print("\n3. Заполнение пропусков в Порте посадки...")
+df_clean['Embarked'] = df_clean['Embarked'].fillna('S')
+print(f"После обработки: {df_clean['Embarked'].isnull().sum()} пропусков")
+
+
+# EDA анализ
+print("\nEDA анализ")
+
+# Создаем копию для анализа с русскими названиями
+df_analysis = df.copy()
+
+# 1. Выживаемость по полу
+plt.figure(figsize=(15, 10))
+plt.subplot(2, 3, 1)
+sns.barplot(x='Sex', y='Survived', data=df_analysis, palette=['#1f77b4', '#ffb6c1'], ci=None)
+plt.title('Выживаемость по полу')
+plt.xlabel('Пол')
+plt.ylabel('Доля выживших')
+plt.xticks(ticks=[0, 1], labels=['Мужской', 'Женский'])
+
+# 2. Выживаемость по классу
+plt.subplot(2, 3, 2)
+sns.barplot(x='Pclass', y='Survived', data=df_analysis, palette=['#8a2be2', '#2ecc71', '#ff7f50'],ci = None)
+plt.title('Выживаемость по классу')
+plt.xlabel('Класс')
+plt.ylabel('Доля выживших')
+
+# 3. Распределение возраста - ИЗМЕНЕНЫ ЦВЕТА
+plt.subplot(2, 3, 3)
+sns.histplot(data=df_analysis, x='Age', hue='Survived', bins=30, multiple='stack', palette=['#1f77b4', '#ff0000'])
+plt.title('Распределение возраста и выживаемость')
+plt.xlabel('Возраст')
+plt.ylabel('Количество пассажиров')
+plt.legend(['Погиб', 'Выжил'])
+
+# 4. Выживаемость по порту посадки
+plt.subplot(2, 3, 4)
+sns.barplot(x='Embarked', y='Survived', data=df_analysis, palette=['#8a2be2', '#2ecc71', '#ff7f50'], ci = None)
+plt.title('Выживаемость по порту посадки')
+plt.xlabel('Порт посадки')
+plt.ylabel('Доля выживших')
+
+# Корреляционный анализ
+df_corr = df.copy()
+df_corr['Sex'] = df_corr['Sex'].map({'male': 0, 'female': 1})
+df_corr['Embarked'] = df_corr['Embarked'].map({'S': 0, 'C': 1, 'Q': 2, None: 0})
+
+plt.subplot(2, 3, 5)
+correlation_matrix = df_corr[['Survived', 'Pclass', 'Sex', 'Age', 'SibSp', 'Parch', 'Fare']].corr()
+
+# Переименовываем для отображения
+corr_display = correlation_matrix.copy()
+corr_display.columns = ['Выжил', 'Класс', 'Пол', 'Возраст', 'Братья/Сестры', 'Родители/Дети', 'Стоимость']
+corr_display.index = ['Выжил', 'Класс', 'Пол', 'Возраст', 'Братья/Сестры', 'Родители/Дети', 'Стоимость']
+
+sns.heatmap(corr_display, annot=True, cmap='coolwarm', center=0, fmt='.3f')
+plt.title('Матрица корреляций')
+
+plt.tight_layout()
+plt.show()
+
+print("Корреляция с переменной выжил:")
+corr_with_target = correlation_matrix['Survived'].sort_values(ascending=False)
+corr_russian = pd.Series({
+    'Пол': corr_with_target['Sex'],
+    'Стоимость': corr_with_target['Fare'],
+    'Родители/Дети': corr_with_target['Parch'],
+    'Возраст': corr_with_target['Age'],
+    'Братья/Сестры': corr_with_target['SibSp'],
+    'Класс': corr_with_target['Pclass']
+})
+print(corr_russian.sort_values(ascending=False))
+
+#Feature engeneering
+print("\nFeature engeneering")
+
+def create_features(df):
+    df = df.copy()
+    
+    # Семейный размер
+    df['FamilySize'] = df['SibSp'] + df['Parch'] + 1
+    
+    # Один ли пассажир
+    df['IsAlone'] = (df['FamilySize'] == 1).astype(int)
+    
+    # Извлечение титула из имени
+    df['Title'] = df['Name'].str.extract(' ([A-Za-z]+)\.', expand=False)
+    
+    # Группировка редких титулов
+    title_mapping = {
+        'Mr': 'Mr', 'Miss': 'Miss', 'Mrs': 'Mrs', 'Master': 'Master',
+        'Dr': 'Rare', 'Rev': 'Rare', 'Col': 'Rare', 'Major': 'Rare',
+        'Mlle': 'Miss', 'Ms': 'Miss', 'Lady': 'Rare', 'Sir': 'Rare',
+        'Mme': 'Mrs', 'Don': 'Rare', 'Capt': 'Rare', 'Countess': 'Rare',
+        'Jonkheer': 'Rare', 'Dona': 'Rare'
+    }
+    df['Title'] = df['Title'].map(title_mapping)
+    
+    # Возрастные группы
+    df['AgeGroup'] = pd.cut(df['Age'], bins=[0, 12, 18, 35, 60, 100], 
+                           labels=['Ребенок', 'Подросток', 'Молодой', 'Взрослый', 'Пожилой'])
+    df['AgeGroup'] = df['AgeGroup'].fillna('Молодой')
+    
+    # Ценовой сегмент на человека
+    df['FarePerPerson'] = df['Fare'] / df['FamilySize']
+    
+    # Признак на основе каюты
+    df['Deck'] = df['Cabin'].str[0]
+    df['Deck'] = df['Deck'].fillna('Unknown')
+    
+    return df
+
+# Применение feature engineering
+df_fe = create_features(df)
+
+# Подготовка данных для модели
+def prepare_data(df):
+    df = df.copy()
+    
+    # Заполнение пропущенных значений
+    df['Age'] = df['Age'].fillna(df['Age'].median())
+    df['Fare'] = df['Fare'].fillna(df['Fare'].median())
+    df['Embarked'] = df['Embarked'].fillna('S')
+    
+    # Кодирование категориальных переменных
+    le = LabelEncoder()
+    categorical_cols = ['Sex', 'Embarked', 'Title', 'Deck', 'AgeGroup']
+    for col in categorical_cols:
+        df[col] = le.fit_transform(df[col].astype(str))
+    
+    return df
+
+df_processed = prepare_data(df_fe)
+
+# Анализ новых признаков
+print("\nАнализ новых признаков:")
+
+new_features_corr_data = df_processed[['Survived', 'FamilySize', 'IsAlone', 'Title', 'Deck', 'FarePerPerson']].corr()
+
+# Создаем DataFrame с русскими названиями для отображения
+new_features_corr_display = pd.DataFrame({
+    'Признак': ['Размер семьи', 'Одинокий', 'Титул', 'Палуба', 'Стоимость на человека'],
+    'Корреляция': [
+        new_features_corr_data.loc['FamilySize', 'Survived'],
+        new_features_corr_data.loc['IsAlone', 'Survived'],
+        new_features_corr_data.loc['Title', 'Survived'],
+        new_features_corr_data.loc['Deck', 'Survived'],
+        new_features_corr_data.loc['FarePerPerson', 'Survived']
+    ]
+}).sort_values('Корреляция', ascending=False)
+
+plt.figure(figsize=(8, 6))
+sns.barplot(data=new_features_corr_display, x='Корреляция', y='Признак', palette='viridis')
+plt.title('Корреляция новых признаков с выживаемостью')
+plt.xlabel('Корреляция')
+plt.tight_layout()
+plt.show()
+
+print("Корреляция новых признаков с выживаемостью:")
+print(new_features_corr_display.to_string(index=False))
+
+# Feature Importances
+feature_columns = ['Pclass', 'Sex', 'Age', 'SibSp', 'Parch', 'Fare', 
+                  'Embarked', 'FamilySize', 'IsAlone', 'Title', 'Deck', 'FarePerPerson']
+
+X = df_processed[feature_columns]
+y = df_processed['Survived']
+
+rf_simple = RandomForestClassifier(n_estimators=100, random_state=42, max_depth=5)
+rf_simple.fit(X, y)
+
+# Переводим значения с англ на рус
+feature_names_russian = {
+    'Pclass': 'Класс',
+    'Sex': 'Пол',
+    'Age': 'Возраст',
+    'SibSp': 'Братья/Сестры',
+    'Parch': 'Родители/Дети',
+    'Fare': 'Стоимость',
+    'Embarked': 'Порт посадки',
+    'FamilySize': 'Размер семьи',
+    'IsAlone': 'Одинокий',
+    'Title': 'Титул',
+    'Deck': 'Палуба',
+    'FarePerPerson': 'Стоимость на человека'
+}
+
+feature_importances = pd.DataFrame({
+    'Признак': [feature_names_russian[col] for col in feature_columns],
+    'Важность': rf_simple.feature_importances_
+}).sort_values('Важность', ascending=False)
+
+plt.figure(figsize=(10, 6))
+sns.barplot(data=feature_importances, x='Важность', y='Признак', palette='viridis')
+plt.title('Важность признаков (Случайный лес)')
+plt.xlabel('Важность признака')
+plt.tight_layout()
+plt.show()
+
+print("Важность признаков:")
+print(feature_importances.to_string(index=False))
+
+# Эксперименты с моделями
+print("\nЭксперименты с моделями")
+
+# Подготовка данных для моделей
+final_features = ['Pclass', 'Sex', 'Age', 'SibSp', 'Parch', 'Fare', 
+                'Embarked', 'FamilySize', 'IsAlone', 'Title']
+
+X_final = df_processed[final_features]
+y_final = df_processed['Survived']
+
+scaler = StandardScaler()
+X_scaled = scaler.fit_transform(X_final)
+
+cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
+
+# Модели машинного обучения
+logreg = LogisticRegression(random_state=42, max_iter=1000)
+logreg_scores = cross_val_score(logreg, X_scaled, y_final, cv=cv, scoring='accuracy')
+
+rf = RandomForestClassifier(n_estimators=100, random_state=42, max_depth=8)
+rf_scores = cross_val_score(rf, X_final, y_final, cv=cv, scoring='accuracy')
+
+xgb = XGBClassifier(random_state=42, n_estimators=100, max_depth=6, learning_rate=0.1)
+xgb_scores = cross_val_score(xgb, X_final, y_final, cv=cv, scoring='accuracy')
+
+mlp = MLPClassifier(hidden_layer_sizes=(64, 32), activation='relu', 
+                   random_state=42, max_iter=1000, alpha=0.001)
+mlp_scores = cross_val_score(mlp, X_scaled, y_final, cv=cv, scoring='accuracy')
+
+# Сбор результатов
+models = {
+    'Логистическая регрессия': logreg_scores,
+    'Случайный лес': rf_scores,
+    'Градиентный бустинг': xgb_scores,
+    'Нейронная сеть': mlp_scores
+}
+
+print("\nРезультаты моделей:")
+for name, scores in models.items():
+    print(f"{name}: {scores.mean():.4f} ± {scores.std() * 2:.4f}")
+
+# Сравнение моделей
+plt.figure(figsize=(12, 6))
+model_names = list(models.keys())
+scores = [scores.mean() for scores in models.values()]
+
+bars = plt.bar(model_names, scores, alpha=0.7, color=['#ff6b6b', '#4ecdc4', '#45b7d1', '#96ceb4'])
+plt.ylabel('Точность')
+plt.title('Сравнение производительности моделей')
+plt.ylim(0.7, 0.85)
+plt.grid(axis='y', alpha=0.3)
+
+for bar, score in zip(bars, scores):
+    plt.text(bar.get_x() + bar.get_width()/2, bar.get_height() + 0.005, 
+             f'{score:.4f}', ha='center', va='bottom', fontweight='bold')
+
+plt.tight_layout()
+plt.show()
+
+# Детальное сравнение моделей
+comparison_data = []
+for name, scores in models.items():
+    comparison_data.append({
+        'Модель': name,
+        'Средняя точность': f"{scores.mean():.4f}",
+        'Стандартное отклонение': f"{scores.std():.4f}",
+        'Минимальная точность': f"{scores.min():.4f}",
+        'Максимальная точность': f"{scores.max():.4f}"
+    })
+
+comparison_df = pd.DataFrame(comparison_data)
+comparison_df = comparison_df.sort_values('Средняя точность', ascending=False)
+
+print("\nДетальное сравнение моделей:\n")
+print(comparison_df.to_string(index=False))
+
+print("\nИтоговый вывод\n")
+
+best_model_name = comparison_df.iloc[0]['Модель']
+best_model_accuracy = comparison_df.iloc[0]['Средняя точность']
+
+print(f"Лучшая модель: {best_model_name}")
+print(f"Средняя точность: {best_model_accuracy}")
+
+print("\n Итоговая статистика выживания:")
+print("1. Пол - женщины имели значительно больше шансов на выживание")
+print("2. Класс билета - пассажиры первого класса выживали чаще")
+print("3. Возраст - приоритет при спасении у детей и пожилых людей ")
+print("4. Семейный статус - наличие родственников увеличивало шансы")
